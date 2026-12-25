@@ -4,7 +4,8 @@ module.exports = {
     process.env.MONGODB_URI ||
     'mongodb://127.0.0.1:27017/perishable_stock',
 
-  reservationMinutes: 15,
+  // How long stock is held for an unconfirmed order, by distributor tier
+  reservationMinutes: { SILVER: 15, GOLD: 15, PLATINUM: 30 },
 
   // pricePerKg is in paise. The document gives no prices, so these are my own values.
   products: {

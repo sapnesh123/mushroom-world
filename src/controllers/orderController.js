@@ -154,7 +154,7 @@ async function placeOrder(input) {
       requestedGrams: grams,
       deliveryDate,
       status: 'RESERVED',
-      reservedUntil: new Date(now.getTime() + config.reservationMinutes * 60 * 1000),
+      reservedUntil: new Date(now.getTime() + config.reservationMinutes[tier] * 60 * 1000),
       lines,
       totalPaise,
       shortfallGrams: needed,

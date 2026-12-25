@@ -244,6 +244,16 @@ test('tier comes from the distributor, unknown distributors are silver', async (
   assert.equal((await order({}, { 'X-Distributor-Id': 'nobody' })).body.totalPaise, 25000);
 });
 
+test('Platinum gets a 30 minute reservation, everyone else 15', async () => {
+  await Distributor.create([{ _id: 'gold-1', tier: 'GOLD' }, { _id: 'platinum-1', tier: 'PLATINUM' }]);
+  await addBatch();
+  for (const [id, expected] of [['nobody', 15], ['gold-1', 15], ['platinum-1', 30]]) {
+    const { body } = await order({}, { 'X-Distributor-Id': id });
+    const minutes = (new Date(body.reservedUntil) - Date.now()) / 60000;
+    assert.ok(minutes > expected - 0.5 && minutes <= expected, `${id}: ${minutes}`);
+  }
+});
+
 test('same key and body returns the original response and takes stock once', async () => {
   const id = await addBatch();
   const headers = { 'Idempotency-Key': 'same' };
