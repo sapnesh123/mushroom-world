@@ -13,6 +13,8 @@ const orderSchema = new mongoose.Schema(
       {
         _id: false,
         batchId: { type: mongoose.ObjectId, required: true },
+        grade: { type: String, required: true }, // grade really given, can differ from the order
+        substituted: { type: Boolean, default: false }, // true: Grade B given instead of A
         grams: { type: Number, required: true },
         amountPaise: { type: Number, required: true },
       },

@@ -9,7 +9,7 @@ const IdempotencyRecord = require('../models/IdempotencyRecord');
 async function createOrder(req, res) {
   const distributorId = req.get('X-Distributor-Id');
   const key = req.get('Idempotency-Key');
-  const { product, grade, grams, deliveryDate, allowPartial = false } = req.body || {};
+  const { product, grade, grams, deliveryDate, allowPartial = false, allowSubstitute = false } = req.body || {};
 
   if (!distributorId || !key) {
     return res.status(400).json({ error: 'INVALID_INPUT', message: 'X-Distributor-Id and Idempotency-Key headers are required' });
@@ -26,8 +26,11 @@ async function createOrder(req, res) {
   if (typeof allowPartial !== 'boolean') {
     return res.status(400).json({ error: 'INVALID_INPUT', message: 'allowPartial must be true or false' });
   }
+  if (typeof allowSubstitute !== 'boolean') {
+    return res.status(400).json({ error: 'INVALID_INPUT', message: 'allowSubstitute must be true or false' });
+  }
 
-  const requestBody = JSON.stringify([product, grade, grams, deliveryDate, allowPartial]);
+  const requestBody = JSON.stringify([product, grade, grams, deliveryDate, allowPartial, allowSubstitute]);
   try {
     await IdempotencyRecord.create({ distributorId, key, requestBody });
   } catch (err) {
@@ -37,7 +40,7 @@ async function createOrder(req, res) {
 
   let order;
   try {
-    order = await placeOrder({ distributorId, product, grade, grams, deliveryDate, allowPartial });
+    order = await placeOrder({ distributorId, product, grade, grams, deliveryDate, allowPartial, allowSubstitute });
   } catch (err) {
     await IdempotencyRecord.deleteOne({ distributorId, key });
     throw err;
@@ -82,14 +85,18 @@ async function sendSavedResponse(res, distributorId, key, requestBody) {
 }
 
 // Takes stock from the batches that expire first, calculates the price and saves a RESERVED order.
+// With allowSubstitute, a Grade A order takes what is missing from Grade B at the Grade B price.
 // Returns the order, or null when there is not enough stock.
 async function placeOrder(input) {
-  const { distributorId, product, grade, grams, deliveryDate, allowPartial } = input;
+  const { distributorId, product, grade, grams, deliveryDate, allowPartial, allowSubstitute } = input;
   const now = new Date();
+
+  // Grades to take stock from, in this order.
+  const grades = grade === 'A' && allowSubstitute ? ['A', 'B'] : [grade];
 
   const filter = {
     product,
-    grade,
+    grade: { $in: grades },
     expiresAt: { $gte: endOfDeliveryDay(deliveryDate) },
     remainingGrams: { $gt: 0 },
   };
@@ -109,7 +116,8 @@ async function placeOrder(input) {
 
   try {
     while (needed > 0) {
-      const batch = await Batch.findOne(filter).sort({ expiresAt: 1, _id: 1 });
+      // Grade A sorts before B, so B is used only when no A is left.
+      const batch = await Batch.findOne(filter).sort({ grade: 1, expiresAt: 1, _id: 1 });
       if (!batch) break;
       const take = Math.min(batch.remainingGrams, needed);
 
@@ -120,8 +128,14 @@ async function placeOrder(input) {
       if (!updated) continue;
 
       const hoursLeft = (batch.expiresAt - now) / (60 * 60 * 1000);
-      const amountPaise = calculatePrice(product, grade, tier, take, hoursLeft);
-      lines.push({ batchId: batch._id, grams: take, amountPaise });
+      const amountPaise = calculatePrice(product, batch.grade, tier, take, hoursLeft);
+      lines.push({
+        batchId: batch._id,
+        grade: batch.grade,
+        substituted: batch.grade !== grade,
+        grams: take,
+        amountPaise,
+      });
       needed -= take;
     }
 

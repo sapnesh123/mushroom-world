@@ -160,6 +160,71 @@ test('short stock: rejected without allowPartial, partly filled with it', async 
   assert.equal((await order({ allowPartial: true })).status, 409);
 });
 
+test('allowSubstitute fills the missing Grade A from Grade B at the Grade B price', async () => {
+  // Grade B expires first, but Grade A must still be used first.
+  const gradeB = await addBatch({ grade: 'B', harvestedAt: new Date(Date.now() - 5 * HOUR).toISOString() });
+  const gradeA = await addBatch({ grams: 6000 });
+
+  const { status, body } = await order({ grams: 10000, allowSubstitute: true });
+  assert.equal(status, 201);
+  assert.deepEqual(body.lines, [
+    { batchId: gradeA, grade: 'A', substituted: false, grams: 6000, amountPaise: 150000 },
+    { batchId: gradeB, grade: 'B', substituted: true, grams: 4000, amountPaise: 85000 },
+  ]);
+  assert.equal(body.totalPaise, 235000);
+  assert.equal(body.shortfallGrams, 0);
+
+  const confirmed = await call('POST', `/orders/${body.orderId}/confirm`);
+  assert.deepEqual(confirmed.body.lines, body.lines);
+  await assertLedgerMatches();
+});
+
+test('allowSubstitute does not touch Grade B when Grade A is enough', async () => {
+  const gradeB = await addBatch({ grade: 'B' });
+  await addBatch();
+  const { body } = await order({ grams: 10000, allowSubstitute: true });
+  assert.deepEqual(body.lines.map((l) => [l.grade, l.substituted]), [['A', false]]);
+  assert.equal(await remaining(gradeB), 10000);
+});
+
+test('a Grade B order is never filled from Grade A', async () => {
+  const gradeA = await addBatch();
+  assert.equal((await order({ grade: 'B', allowSubstitute: true })).status, 409);
+  assert.equal(await remaining(gradeA), 10000);
+});
+
+test('A and B together still short: rejected, or partly filled with allowPartial', async () => {
+  const gradeA = await addBatch({ grams: 2000 });
+  const gradeB = await addBatch({ grade: 'B', grams: 1000 });
+
+  assert.equal((await order({ grams: 5000, allowSubstitute: true })).status, 409);
+  assert.equal(await remaining(gradeA), 2000);
+  assert.equal(await remaining(gradeB), 1000);
+
+  const { status, body } = await order({ grams: 5000, allowSubstitute: true, allowPartial: true });
+  assert.equal(status, 201);
+  assert.equal(body.shortfallGrams, 2000);
+
+  await makeOverdue(body.orderId);
+  await releaseExpiredOrders();
+  assert.equal(await remaining(gradeA), 2000);
+  assert.equal(await remaining(gradeB), 1000);
+  await assertLedgerMatches();
+});
+
+test('parallel substitute orders never oversell either grade', async () => {
+  await addBatch({ grams: 5500 });
+  await addBatch({ grade: 'B', grams: 4500 });
+  const responses = await Promise.all(
+    Array.from({ length: 50 }, () => order({ grams: 1000, allowSubstitute: true, allowPartial: true }))
+  );
+  const lines = responses.filter((r) => r.status === 201).flatMap((r) => r.body.lines);
+  const total = (grade) => lines.filter((l) => l.grade === grade).reduce((sum, l) => sum + l.grams, 0);
+  assert.equal(total('A'), 5500);
+  assert.equal(total('B'), 4500);
+  await assertLedgerMatches();
+});
+
 test('batch must be valid until 23:59:59 IST of the delivery day', async () => {
   const endOfDay = new Date(`${indiaDate(1)}T23:59:59+05:30`).getTime();
   const harvestFor = (expiry) => new Date(expiry - 72 * HOUR).toISOString();
@@ -323,7 +388,7 @@ test('invalid input gives 400', async () => {
     { product: 'shiitake' }, { product: 'constructor' }, { grade: 'C' },
     { grams: 0 }, { grams: -5 }, { grams: 1.5 }, { grams: '1000' }, { grams: null },
     { deliveryDate: '2026-02-30' }, { deliveryDate: '22-11-2026' }, { deliveryDate: undefined },
-    { deliveryDate: indiaDate(-1) }, { allowPartial: 'yes' }, { grade: { $ne: 'A' } },
+    { deliveryDate: indiaDate(-1) }, { allowPartial: 'yes' }, { allowSubstitute: 'yes' }, { grade: { $ne: 'A' } },
   ];
   for (const bad of badOrders) assert.equal((await order(bad)).status, 400, JSON.stringify(bad));
 
